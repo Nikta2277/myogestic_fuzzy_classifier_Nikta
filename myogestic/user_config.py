@@ -1,4 +1,4 @@
-from typing import Literal
+﻿from typing import Literal
 
 import numpy as np
 from biosignal_device_interface.constants.devices.core.base_device_constants import (
@@ -11,6 +11,10 @@ from sklearn.multioutput import MultiOutputRegressor
 from myogestic.gui.widgets.output_systems.neuroorthosis import NeuroOrthosisOutputSystem
 from myogestic.models.definitions import sklearn_models
 from myogestic.utils.config import CONFIG_REGISTRY
+from myogestic.gui.widgets.visual_interfaces.virtual_hand_interface.output_system import (
+    VirtualHandInterface_OutputSystem,
+)
+
 
 from myogestic.gui.widgets.visual_interfaces.virtual_cursor_interface import (
     VirtualCursorInterface_RecordingInterface,
@@ -18,9 +22,6 @@ from myogestic.gui.widgets.visual_interfaces.virtual_cursor_interface import (
 )
 from myogestic.gui.widgets.visual_interfaces.virtual_hand_interface.output_interface import (
     VirtualHandInterface_OutputSystem,
-)
-from myogestic.gui.widgets.visual_interfaces.virtual_cursor_interface.output_interface import (
-    VirtualCursorInterface_OutputSystem,
 )
 
 # What channels to use for training
@@ -83,3 +84,8 @@ class RMSFilterFixedWindow(RMSFilter):
 
 
 CONFIG_REGISTRY.register_feature("RMS Small Window", RMSFilterFixedWindow)
+
+# --- Register Virtual Hand output system ---
+from myogestic.gui.widgets.visual_interfaces.virtual_hand_interface.output_system import (
+    VirtualHandInterface_OutputSystem,
+)

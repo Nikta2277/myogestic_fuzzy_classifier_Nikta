@@ -36,6 +36,9 @@ from myogestic.gui.widgets.visual_interfaces.virtual_cursor_interface.output_int
 )
 from myogestic.models.definitions import raulnet_models, sklearn_models, catboost_models
 from myogestic.utils.config import CONFIG_REGISTRY
+from myogestic.models.definitions.fuzzy_base_model import MultiViewFuzzyNet
+from myogestic.models.definitions import fuzzy_base_models
+
 
 CONFIG_REGISTRY.register_model(
     "RaulNet Regressor",
@@ -78,6 +81,26 @@ CONFIG_REGISTRY.register_model(
         "mlp_encoder_channels": (128, 128),
         "event_search_kernel_length": 31,
         "event_search_kernel_stride": 8,
+    },
+)
+CONFIG_REGISTRY.register_model(
+    "Fuzzy Base Classifier",
+    MultiViewFuzzyNet,
+    True,  # classifier
+    fuzzy_base_models.save,
+    fuzzy_base_models.load,
+    fuzzy_base_models.train,
+    fuzzy_base_models.predict,
+    # optional GUI-tunable parameters (only if you want them adjustable in GUI)
+    {
+        "hidden_dim": {"start_value": 32, "end_value": 256, "step": 32, "default_value": 128},
+        "dropout": {"start_value": 0.0, "end_value": 0.5, "step": 0.05, "default_value": 0.1},
+    },
+    # unchangeable defaults (MUST match your bundle at runtime, but bundle overrides anyway)
+    {
+        "num_views": 4,
+        "num_classes": 9,
+        "in_dim_per_view": 32,  # placeholder; real value comes from bundle
     },
 )
 
