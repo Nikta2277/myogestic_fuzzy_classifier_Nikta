@@ -13,7 +13,9 @@ def main():
     print(prediction.keys())
 
     emg = prediction["emg"]
-    print(emg.max())
+    print("emg shape:", emg.shape, "dtype:", emg.dtype)
+    print("emg min/max:", emg.min(), emg.max())
+    #print(emg.max())
 
     model_information = prediction["model_information"]
     print(model_information)
