@@ -18,7 +18,6 @@ from myogestic.user_config import CHANNELS
 from myogestic.utils.config import CONFIG_REGISTRY
 from myogestic.utils.constants import PREDICTIONS_DIR_PATH, MODELS_DIR_PATH
 
-
 if TYPE_CHECKING:
     from myogestic.gui.myogestic import MyoGestic
 
@@ -26,43 +25,6 @@ if TYPE_CHECKING:
 class OnlineProtocol(QObject):
     """
     Class for handling the online protocol of the MyoGestic application.
-
-
-    Parameters
-    ----------
-    main_window : MyoGestic
-        The main window of the application.
-
-    Attributes
-    ----------
-    _main_window : MyoGestic
-        The main window of the application.
-    _selected_visual_interface : VisualInterface | None
-        The selected visual interface for the online protocol.
-    _time_since_last_prediction : float
-        Time since the last prediction.
-    _model_interface : MyoGesticModelInterface | None
-        The model interface for the online protocol.
-    _biosignal_recording__buffer : list[(float, np.ndarray)]
-        Buffer for storing the biosignal data.
-    _ground_truth_recording__buffer : list[(float, np.ndarray)]
-        Buffer for storing the ground truth data.
-    _prediction_before_filter_recording__buffer : list[(float, np.ndarray)]
-        Buffer for storing the predictions before filtering.
-    _predictions_after_filter_recording__buffer : list[(float, np.ndarray)]
-        Buffer for storing the predictions after filtering.
-    _selected_real_time_filter_recording__buffer : list[(float, str)]
-        Buffer for storing the selected real-time filter.
-    recording_start_time : float
-        Start time of the recording.
-    _device_information__dict : dict[str, Any] | None
-        Information about the device.
-    _model_information__dict : dict[str, Any] | None
-        Information about the model.
-    active_monitoring_widgets : dict[str, _MonitoringWidgetBaseClass]
-        Active monitoring widgets.
-    _output_systems__dict : dict[str, OutputSystemTemplate]
-        Output systems for the online
     """
 
     model_information_signal = Signal(dict)
@@ -71,7 +33,6 @@ class OnlineProtocol(QObject):
         super().__init__(main_window)
 
         self._main_window = main_window
-
         self._selected_visual_interface: VisualInterface | None = None
 
         # Initialize Protocol UI
@@ -96,7 +57,7 @@ class OnlineProtocol(QObject):
 
         self.recording_start_time: float = 0
 
-        # Device
+        # Device / Model info
         self._device_information__dict: dict[str, Any] | None = None
         self._model_information__dict: dict[str, Any] | None = None
 
@@ -108,9 +69,12 @@ class OnlineProtocol(QObject):
 
         self.active_monitoring_widgets = {}
 
+        # Output systems (created after model load; also lazily initialized)
         self._output_systems__dict: dict[str, OutputSystemTemplate] = {}
 
     def _update_real_time_filter(self) -> None:
+        if self._model_interface is None:
+            return
         self._model_interface.set_real_time_filter(self.real_time_filter_combo_box.currentText())
 
     def _update_device_configuration(self, is_configured: bool) -> None:
@@ -131,7 +95,61 @@ class OnlineProtocol(QObject):
 
         self.online_load_model_push_button.setEnabled(True)
 
+    # ----------------------------
+    # NEW: robust output init
+    # ----------------------------
+    def _update_output_systems(self) -> None:
+        """
+        Create output systems based on loaded model info.
+        This is used both after loading the model and as a lazy-init fallback
+        when prediction starts.
+        """
+        if not self._model_information__dict:
+            self._main_window.logger.print(
+                "No model information available; load a model first.",
+                LoggerLevel.ERROR,
+            )
+            return
+
+        if self._model_interface is None or getattr(self._model_interface, "model", None) is None:
+            self._main_window.logger.print(
+                "No model interface/model available; load a model first.",
+                LoggerLevel.ERROR,
+            )
+            return
+
+        current_output_map = CONFIG_REGISTRY.output_systems_map.copy()
+        vi = self._model_information__dict.get("visual_interface", "VHI")
+
+        # Keep only the output relevant to the selected visual interface
+        if vi == "VHI":
+            current_output_map.pop("VCI", None)
+        elif vi == "VCI":
+            current_output_map.pop("VHI", None)
+
+        self._output_systems__dict = {}
+
+        for k, cls in current_output_map.items():
+            try:
+                self._output_systems__dict[k] = cls(
+                    self._main_window, self._model_interface.model.is_classifier
+                )
+            except Exception as e:
+                self._main_window.logger.print(
+                    f"Failed to create output system '{k}': {e}",
+                    LoggerLevel.ERROR,
+                )
+
+        self._main_window.logger.print(
+            f"Output systems created: {list(self._output_systems__dict.keys())}",
+            LoggerLevel.INFO,
+        )
+
     def online_emg_update(self, data: np.ndarray) -> None:
+        if self._model_interface is None:
+            self._main_window.logger.print("Model interface not initialized.", LoggerLevel.ERROR)
+            return
+
         try:
             (
                 prediction_before_filter,
@@ -146,15 +164,27 @@ class OnlineProtocol(QObject):
             self._main_window.logger.print(f"Error in prediction: {e}", LoggerLevel.ERROR)
             return
 
+        # If model uses -1 as reject
         try:
             if prediction_before_filter == -1:
                 return
         except Exception:
             pass
 
+        # Lazy init output systems if missing
+        if len(self._output_systems__dict) == 0:
+            try:
+                self._update_output_systems()
+            except Exception as e:
+                self._main_window.logger.print(
+                    f"Failed to initialize output systems: {e}",
+                    LoggerLevel.ERROR,
+                )
+
+        # IMPORTANT: do NOT raise in real-time loop; just return
         if len(self._output_systems__dict) == 0:
             self._main_window.logger.print("No output systems available!", LoggerLevel.ERROR)
-            raise ValueError("No output systems available!")
+            return
 
         prediction = (
             prediction_before_filter
@@ -162,14 +192,40 @@ class OnlineProtocol(QObject):
             else prediction_after_filter
         )
 
+        # Ensure sent prediction is an int class id
+        pred_to_send = prediction
+
+        if isinstance(pred_to_send, (list, tuple)) and len(pred_to_send) > 0:
+            pred_to_send = pred_to_send[0]
+
+        try:
+            pred_to_send = int(np.asarray(pred_to_send).reshape(-1)[0])
+        except Exception:
+            try:
+                pred_to_send = int(pred_to_send)
+            except Exception:
+                self._main_window.logger.print(
+                    f"Prediction cannot be converted to int: {type(pred_to_send)}",
+                    LoggerLevel.ERROR,
+                )
+                return
+
         for output_system in self._output_systems__dict.values():
-            output_system.send_prediction(prediction)
+            try:
+                output_system.send_prediction(pred_to_send)
+            except Exception as e:
+                self._main_window.logger.print(
+                    f"Error sending prediction to output system: {e}",
+                    LoggerLevel.ERROR,
+                )
 
         # Save buffer
         if self.online_record_toggle_push_button.isChecked():
             current_time = time.time()
 
-            self._biosignal_recording__buffer.append((current_time - self.recording_start_time, data))
+            self._biosignal_recording__buffer.append(
+                (current_time - self.recording_start_time, data)
+            )
 
             self._prediction_before_filter_recording__buffer.append(
                 (current_time - self.recording_start_time, prediction_before_filter)
@@ -183,9 +239,13 @@ class OnlineProtocol(QObject):
 
     def online_ground_truth_update(self, data: np.ndarray) -> None:
         if self.online_record_toggle_push_button.isChecked():
-            self._ground_truth_recording__buffer.append((time.time() - self.recording_start_time, data))
+            self._ground_truth_recording__buffer.append(
+                (time.time() - self.recording_start_time, data)
+            )
 
     def _set_conformal_prediction(self) -> None:
+        if self._model_interface is None:
+            return
         params = {
             "calibrator_type": self.conformal_prediction_type_combo_box.currentText(),
             "alpha": self.conformal_prediction_alpha_spin_box.value(),
@@ -197,26 +257,69 @@ class OnlineProtocol(QObject):
     def _reset_conformal_predictor(self) -> None:
         self.conformal_prediction_type_combo_box.setCurrentIndex(0)
 
+    # ----------------------------
+    # CHANGED: init output systems when starting prediction
+    # ----------------------------
     def _toggle_prediction(self):
-        # Check for connections!
         if self.online_prediction_toggle_push_button.isChecked():
+            # Ensure model is loaded
+            if self._model_interface is None or getattr(self._model_interface, "model", None) is None:
+                self._main_window.logger.print(
+                    "No model loaded. Load a model before starting prediction.",
+                    LoggerLevel.ERROR,
+                )
+                self.online_prediction_toggle_push_button.setChecked(False)
+                self.online_prediction_toggle_push_button.setText("Start Prediction")
+                return
+
+            # Ensure output systems exist BEFORE connecting real-time signal
+            if len(self._output_systems__dict) == 0:
+                try:
+                    self._update_output_systems()
+                except Exception as e:
+                    self._main_window.logger.print(
+                        f"Cannot start prediction: output systems init failed: {e}",
+                        LoggerLevel.ERROR,
+                    )
+                    self.online_prediction_toggle_push_button.setChecked(False)
+                    self.online_prediction_toggle_push_button.setText("Start Prediction")
+                    return
+
+            if len(self._output_systems__dict) == 0:
+                self._main_window.logger.print(
+                    "Cannot start prediction: no output systems available.",
+                    LoggerLevel.ERROR,
+                )
+                self.online_prediction_toggle_push_button.setChecked(False)
+                self.online_prediction_toggle_push_button.setText("Start Prediction")
+                return
+
             self.online_prediction_toggle_push_button.setText("Stop Prediction")
             self.online_load_model_push_button.setEnabled(False)
+
+            # Connect EMG callback
             self._main_window.device__widget.data_arrived.connect(self.online_emg_update)
+
             self.online_record_toggle_push_button.setEnabled(True)
             self.conformal_prediction_group_box.setEnabled(False)
         else:
             self.online_prediction_toggle_push_button.setText("Start Prediction")
             self.online_load_model_push_button.setEnabled(True)
-            self._main_window.device__widget.data_arrived.disconnect(self.online_emg_update)
+
+            try:
+                self._main_window.device__widget.data_arrived.disconnect(self.online_emg_update)
+            except Exception:
+                pass
+
             self.online_record_toggle_push_button.setEnabled(False)
-            # self.conformal_prediction_group_box.setEnabled(True)
 
     def _toggle_recording(self):
         if self.online_record_toggle_push_button.isChecked():
             self.online_prediction_toggle_push_button.setEnabled(False)
 
-            self._main_window.selected_visual_interface.incoming_message_signal.connect(self.online_ground_truth_update)
+            self._main_window.selected_visual_interface.incoming_message_signal.connect(
+                self.online_ground_truth_update
+            )
 
             self._selected_visual_interface.setup_interface_ui.connect_custom_signals()
 
@@ -238,34 +341,36 @@ class OnlineProtocol(QObject):
             )
 
             self._selected_visual_interface.setup_interface_ui.disconnect_custom_signals()
-
             self.online_record_toggle_push_button.setText("Start Recording")
 
             self._save_data()
 
     def _save_data(self) -> None:
+        if self._model_information__dict is None:
+            return
+
         # Add "Inactive" state to task_label mapping if task does not match movement label
         if "task_label_to_movement_map" in list(self._model_information__dict.keys()):
             self._model_information__dict["task_label_to_movement_map"][-1] = "Inactive"
 
         save_pickle_dict = {
             "biosignal": np.stack([data for _, data in self._biosignal_recording__buffer], axis=-1),
-            "biosignal_timings": np.array([time for time, _ in self._biosignal_recording__buffer]),
+            "biosignal_timings": np.array([t for t, _ in self._biosignal_recording__buffer]),
             "ground_truth": np.vstack([data for _, data in self._ground_truth_recording__buffer]).T,
-            "ground_truth_timings": np.array([time for time, _ in self._ground_truth_recording__buffer]),
+            "ground_truth_timings": np.array([t for t, _ in self._ground_truth_recording__buffer]),
             "predictions_before_filters": np.stack(
                 [data for _, data in self._prediction_before_filter_recording__buffer],
                 axis=-1,
             ),
             "predictions_before_filters_timings": np.array(
-                [time for time, _ in self._prediction_before_filter_recording__buffer]
+                [t for t, _ in self._prediction_before_filter_recording__buffer]
             ),
             "predictions_after_filters": np.stack(
                 [data for _, data in self._predictions_after_filter_recording__buffer],
                 axis=-1,
             ),
             "predictions_after_filters_timings": np.array(
-                [time for time, _ in self._predictions_after_filter_recording__buffer]
+                [t for t, _ in self._predictions_after_filter_recording__buffer]
             ),
             "selected_real_time_filters": np.array(
                 [data for _, data in self._selected_real_time_filter_recording__buffer]
@@ -286,7 +391,11 @@ class OnlineProtocol(QObject):
 
         save_pickle_dict.update(self._selected_visual_interface.setup_interface_ui.get_custom_save_data())
 
-        file_name = f"{self._selected_visual_interface.name}_Prediction_{datetime.now().strftime('%Y%m%d_%H%M%S%f')}_{self.online_model_label.text().lower().split(' ')[0]}.pkl"
+        file_name = (
+            f"{self._selected_visual_interface.name}_Prediction_"
+            f"{datetime.now().strftime('%Y%m%d_%H%M%S%f')}_"
+            f"{self.online_model_label.text().lower().split(' ')[0]}.pkl"
+        )
 
         with (PREDICTIONS_DIR_PATH / file_name).open("wb") as f:
             pickle.dump(save_pickle_dict, f)
@@ -307,6 +416,10 @@ class OnlineProtocol(QObject):
             print("Error in file selection!")
             return
 
+        if self._model_interface is None:
+            self._main_window.logger.print("Device not configured. Configure device first.", LoggerLevel.ERROR)
+            return
+
         try:
             self._model_information__dict = self._model_interface.load_model(file_name)
         except Exception as e:
@@ -314,36 +427,25 @@ class OnlineProtocol(QObject):
             return
 
         label = file_name.split("/")[-1].split("_")[-1].split(".")[0]
-
         self.online_model_label.setText(f"{label} loaded!")
 
-        # self.conformal_prediction_group_box.setEnabled(True)
         self.online_commands_group_box.setEnabled(True)
         self.online_record_toggle_push_button.setEnabled(False)
 
-        self._main_window.logger.print(
-            f"Model loaded. Label: {label}",
-            LoggerLevel.INFO,
-        )
+        self._main_window.logger.print(f"Model loaded. Label: {label}", LoggerLevel.INFO)
 
         if len(self.active_monitoring_widgets) != 0:
             self._send_model_information()
 
-        # Remove virtual interface which is not used
-        current_output_map = CONFIG_REGISTRY.output_systems_map.copy()
-
-        if "VHI" == self._model_information__dict["visual_interface"]:
-            del current_output_map["VCI"]
-        elif "VCI" == self._model_information__dict["visual_interface"]:
-            del current_output_map["VHI"]
-
-        self._output_systems__dict = {
-            k: v(self._main_window, self._model_interface.model.is_classifier) for k, v in current_output_map.items()
-        }
+        # Create outputs immediately after loading
+        self._update_output_systems()
 
     def close_event(self, event) -> None:
         for output_system in self._output_systems__dict.values():
-            output_system.close_event(event)
+            try:
+                output_system.close_event(event)
+            except Exception:
+                pass
 
     def _toggle_conformal_prediction_widget(self) -> None:
         if self.conformal_prediction_type_combo_box.currentText() == "None":
@@ -364,6 +466,8 @@ class OnlineProtocol(QObject):
             self.conformal_prediction_set_pushbutton.setEnabled(True)
 
     def _send_model_information(self) -> None:
+        if self._model_information__dict is None:
+            return
         self.model_information_signal.emit(
             {
                 "models_map": CONFIG_REGISTRY.models_map[self._model_information__dict["model_name"]],
@@ -379,11 +483,13 @@ class OnlineProtocol(QObject):
         self.online_load_model_push_button = self._main_window.ui.onlineLoadModelPushButton
         self.online_load_model_push_button.setEnabled(False)
         self.online_load_model_push_button.clicked.connect(self._load_model)
+
         self.online_model_label = self._main_window.ui.onlineModelLabel
         self.online_model_label.setText("No models loaded!")
 
         self.online_commands_group_box = self._main_window.ui.onlineCommandsGroupBox
         self.online_commands_group_box.setEnabled(False)
+
         self.online_record_toggle_push_button = self._main_window.ui.onlineRecordTogglePushButton
         self.online_record_toggle_push_button.clicked.connect(self._toggle_recording)
 
