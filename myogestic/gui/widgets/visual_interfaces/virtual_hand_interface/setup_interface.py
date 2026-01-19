@@ -268,10 +268,14 @@ class VirtualHandInterface_SetupInterface(SetupInterfaceTemplate):
                     self._streaming__udp_socket.pendingDatagramSize()
                 )
 
-                data = datagram.data().decode("utf-8")
+                raw = bytes(datagram.data())
+                try:
+                    data = raw.decode("utf-8").strip()
+                except UnicodeDecodeError:
+                    return  # ignore non-utf8 packets
+
                 if not data:
                     return
-
                 try:
                     if data == STATUS_RESPONSE:
                         self._is_connected = True

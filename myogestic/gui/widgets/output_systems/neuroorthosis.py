@@ -23,14 +23,13 @@ PREDICTION2INTERFACE_MAP = {
 SOCKET_IP = "127.0.0.1"
 NEUROORTHOSIS_UDP_PORT = 1212
 
-STREAM_ASAP = False  # Stream predictions as soon as they are available
-
-STREAMING_FREQUENCY = 32  # Desired streaming frequency in Hz
-STREAMING_INTERVAL = 1.0 / STREAMING_FREQUENCY  # Interval in seconds
+STREAM_ASAP = False
+STREAMING_FREQUENCY = 32
 
 
 class NeuroOrthosisOutputSystem(OutputSystemTemplate):
-    outgoing_message_signal = Signal(QByteArray)
+    # CHANGED: use object so we can emit QByteArray safely without PySide strictness surprises
+    outgoing_message_signal = Signal(object)
 
     def __init__(self, main_window, prediction_is_classification: bool) -> None:
         super().__init__(main_window, prediction_is_classification)
@@ -39,41 +38,70 @@ class NeuroOrthosisOutputSystem(OutputSystemTemplate):
         self.outgoing_message_signal.connect(self._write_mechatronic_control_message)
         self._streaming_udp_socket.bind(QHostAddress(SOCKET_IP), MYOGESTIC_UDP_PORT + 1)
 
-        self._latest_prediction = None  # Always store the latest prediction
+        self._latest_prediction: QByteArray | None = None
 
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._emit_latest_prediction)
-        self._timer.start(1000 // STREAMING_FREQUENCY)
+        self._timer.start(int(1000 // STREAMING_FREQUENCY))
 
     def _write_mechatronic_control_message(self, message: QByteArray) -> None:
         output_bytes = self._streaming_udp_socket.writeDatagram(
             message, QHostAddress(SOCKET_IP), NEUROORTHOSIS_UDP_PORT
         )
-
         if output_bytes == -1:
             self._main_window.logger.print(
                 "Error in sending message to the Neuroorthosis",
                 level=LoggerLevel.ERROR,
             )
 
+    # NEW: normalize prediction to an int class id (or -1)
+    def _to_class_id(self, prediction: Any) -> int:
+        if prediction is None:
+            return -1
+
+        # dict style: {"pred": int, "probs": [...]}
+        if isinstance(prediction, dict) and "pred" in prediction:
+            try:
+                return int(prediction["pred"])
+            except Exception:
+                return -1
+
+        # tuple/list style: (pred, probs) or [pred, probs]
+        if isinstance(prediction, (list, tuple)) and len(prediction) > 0:
+            try:
+                return int(prediction[0])
+            except Exception:
+                return -1
+
+        # plain scalar
+        try:
+            return int(prediction)
+        except Exception:
+            return -1
+
     def _process_prediction__classification(self, prediction: Any) -> bytes:
-        return PREDICTION2INTERFACE_MAP[prediction].encode("utf-8")
+        pred_id = self._to_class_id(prediction)
+
+        # CHANGED: avoid KeyError; fallback to rejected
+        msg = PREDICTION2INTERFACE_MAP.get(pred_id, PREDICTION2INTERFACE_MAP[-1])
+        return msg.encode("utf-8")
 
     def _process_prediction__regression(self, prediction: Any) -> bytes:
+        # unchanged logic, but you may want to validate length
         return str([prediction[0]] + [0] + prediction[1:] + [0, 0, 0]).encode("utf-8")
 
     def send_prediction(self, prediction: Any) -> None:
-        processed_prediction = self.process_prediction(prediction)
+        processed_prediction_bytes = self.process_prediction(prediction)
+
+        # CHANGED: always emit QByteArray
+        processed_prediction = QByteArray(processed_prediction_bytes)
 
         if STREAM_ASAP:
-            # If immediate streaming is enabled, emit the prediction directly
             self.outgoing_message_signal.emit(processed_prediction)
         else:
-            # Otherwise, buffer the prediction for delayed streaming
             self._latest_prediction = processed_prediction
 
     def _emit_latest_prediction(self) -> None:
-        # Emit the latest buffered prediction if available and in delayed mode
         if self._latest_prediction is not None and not STREAM_ASAP:
             self.outgoing_message_signal.emit(self._latest_prediction)
 

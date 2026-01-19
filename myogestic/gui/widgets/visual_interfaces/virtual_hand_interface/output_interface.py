@@ -55,6 +55,17 @@ class VirtualHandInterface_OutputSystem(OutputSystemTemplate):
 
     def _process_prediction__classification(self, prediction: Any) -> bytes:
         """Process the prediction for classification."""
+        # prediction can be int OR [int, probs] OR (int, probs, ...)
+        if isinstance(prediction, (list, tuple)):
+            prediction = prediction[0]
+        try:
+            import numpy as np
+            if isinstance(prediction, np.ndarray):
+                prediction = prediction.reshape(-1)[0]
+        except Exception:
+            pass
+
+        prediction = int(prediction)
         return PREDICTION2INTERFACE_MAP[prediction].encode("utf-8")
 
     def _process_prediction__regression(self, prediction: Any) -> bytes:
