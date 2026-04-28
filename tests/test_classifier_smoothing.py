@@ -30,3 +30,27 @@ def test_sklearn_predict_proba_returns_none_for_regressor():
     model = LinearRegression()
     result = predict_proba(model, np.zeros((1, 4, 1)), is_classifier=False)
     assert result is None
+
+
+def test_fuzzy_predict_proba_returns_proba_vector():
+    import torch
+    from myogestic.models.definitions.fuzzy_base_models import predict_proba
+    from myogestic.models.definitions.fuzzy_base_model import MultiViewFuzzyNet
+
+    model = MultiViewFuzzyNet(
+        num_views=4,
+        in_dim_per_view=8,   # 8 * 1 feature
+        hidden_dim=16,
+        num_classes=3,
+        dropout=0.0,
+    ).eval()
+
+    # flat feature-major input: (1, 32*F, 1) with F=1 → (1, 32, 1)
+    rng = np.random.default_rng(0)
+    input_sample = rng.standard_normal((1, 32, 1)).astype(np.float32)
+
+    result = predict_proba(model, input_sample, is_classifier=True)
+
+    assert result is not None
+    assert result.shape == (3,)
+    assert np.isclose(result.sum(), 1.0, atol=1e-5)

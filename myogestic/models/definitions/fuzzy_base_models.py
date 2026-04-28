@@ -36,7 +36,7 @@ from __future__ import annotations
 import os
 import pickle
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Optional, Union
 
 import numpy as np
 import torch
@@ -316,3 +316,37 @@ def predict(model: torch.nn.Module, input: np.ndarray, is_classifier: bool):
 
     pred = int(torch.argmax(p, dim=-1)[0].item())
     return pred
+
+
+def predict_proba(
+    model: "torch.nn.Module", input: np.ndarray, is_classifier: bool
+) -> "Union[np.ndarray, None]":
+    if not is_classifier:
+        return None
+
+    x = np.asarray(input)
+    x = np.squeeze(x)
+    if x.ndim == 1:
+        x = x[None, :]
+
+    if x.ndim == 3:
+        x_views = x
+    elif x.ndim == 2:
+        B, D = x.shape
+        if D % 32 != 0:
+            return None
+        F = D // 32
+        x_views = np.stack(
+            [_flat_to_views_feature_major(x[i], F) for i in range(B)], axis=0
+        )
+    else:
+        return None
+
+    device = next(model.parameters()).device
+    xt = torch.from_numpy(x_views).to(device=device, dtype=torch.float32)
+
+    with torch.inference_mode():
+        logits = model(xt)
+
+    probs = torch.softmax(logits, dim=-1)
+    return probs[0].cpu().numpy()
