@@ -54,3 +54,33 @@ def test_fuzzy_predict_proba_returns_proba_vector():
     assert result is not None
     assert result.shape == (3,)
     assert np.isclose(result.sum(), 1.0, atol=1e-5)
+
+
+def test_new_filters_are_registered():
+    from myogestic.utils.config import CONFIG_REGISTRY
+
+    expected = {"Majority Vote", "1 Euro (Prob)", "Gaussian (Prob)", "Savgol (Prob)"}
+    registered = set(CONFIG_REGISTRY.real_time_filters_map.keys())
+    assert expected.issubset(registered), f"Missing: {expected - registered}"
+
+
+def test_majority_vote_filter_function():
+    from myogestic.utils.config import CONFIG_REGISTRY
+
+    fn = CONFIG_REGISTRY.real_time_filters_map["Majority Vote"]
+    assert fn([0, 1, 0, 0, 2]) == 0
+    assert fn([1, 1, 2]) == 1
+
+
+def test_classifier_models_have_predict_proba():
+    from myogestic.utils.config import CONFIG_REGISTRY
+
+    classifier_names = [
+        name
+        for name, (_, is_clf) in CONFIG_REGISTRY.models_map.items()
+        if is_clf
+    ]
+    for name in classifier_names:
+        assert "predict_proba" in CONFIG_REGISTRY.models_functions_map[name], (
+            f"{name} missing predict_proba"
+        )

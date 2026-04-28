@@ -1,3 +1,5 @@
+from collections import Counter
+
 import numpy as np
 from catboost import CatBoostClassifier
 from catboost.utils import get_gpu_device_count
@@ -102,6 +104,7 @@ CONFIG_REGISTRY.register_model(
         "num_classes": 9,
         "in_dim_per_view": 32,  # placeholder; real value comes from bundle
     },
+    predict_proba_function=fuzzy_base_models.predict_proba,
 )
 
 CONFIG_REGISTRY.register_model(
@@ -136,6 +139,7 @@ CONFIG_REGISTRY.register_model(
         "task_type": "GPU" if get_gpu_device_count() > 0 else "CPU",
         "train_dir": None,
     },
+    predict_proba_function=catboost_models.predict_proba,
 )
 
 CONFIG_REGISTRY.register_model(
@@ -182,6 +186,7 @@ CONFIG_REGISTRY.register_model(
         "task_type": "GPU" if get_gpu_device_count() > 0 else "CPU",
         "train_dir": None,
     },
+    predict_proba_function=catboost_models.predict_proba,
 )
 
 CONFIG_REGISTRY.register_model(
@@ -206,6 +211,7 @@ CONFIG_REGISTRY.register_model(
             "default_value": 0.1,
         },
     },
+    predict_proba_function=sklearn_models.predict_proba,
 )
 
 CONFIG_REGISTRY.register_model(
@@ -242,6 +248,7 @@ CONFIG_REGISTRY.register_model(
         },
     },
     {"kernel": "rbf"},
+    predict_proba_function=sklearn_models.predict_proba,
 )
 
 CONFIG_REGISTRY.register_model(
@@ -267,6 +274,7 @@ CONFIG_REGISTRY.register_model(
         },
     },
     {"activation": "relu"},
+    predict_proba_function=sklearn_models.predict_proba,
 )
 
 CONFIG_REGISTRY.register_model(
@@ -277,6 +285,7 @@ CONFIG_REGISTRY.register_model(
     sklearn_models.load,
     sklearn_models.train,
     sklearn_models.predict,
+    predict_proba_function=sklearn_models.predict_proba,
 )
 
 # Register features
@@ -289,14 +298,66 @@ CONFIG_REGISTRY.register_feature("Zero Crossings", ZCFilter)
 CONFIG_REGISTRY.register_feature("Slope Sign Change", SSCFilter)
 CONFIG_REGISTRY.register_feature("Identity", IdentityFilter)
 
+def _one_euro_filter(x, min_cutoff: float = 1.0, beta: float = 0.007, d_cutoff: float = 1.0):
+    """1 Euro filter along axis 0 (time).
+
+    Adapts its cutoff frequency to the speed of the signal: slow-moving
+    signals are smoothed heavily, fast changes pass through with low lag.
+
+    Parameters
+    ----------
+    min_cutoff : float
+        Minimum cutoff frequency (Hz, in sample units). Lower = smoother.
+    beta : float
+        Speed coefficient. Higher = less lag on fast changes.
+    d_cutoff : float
+        Cutoff for the derivative low-pass filter.
+    """
+    x = np.asarray(x, dtype=float)
+    scalar = x.ndim == 1
+    if scalar:
+        x = x[:, np.newaxis]
+
+    def _alpha(cutoff):
+        tau = 1.0 / (2.0 * np.pi * cutoff)
+        return 1.0 / (1.0 + tau)  # dt = 1 sample
+
+    result = np.empty_like(x)
+    result[0] = x[0]
+    x_hat = x[0].copy()
+    dx_hat = np.zeros_like(x[0])
+    a_d = _alpha(d_cutoff)
+
+    for i in range(1, len(x)):
+        dx = x[i] - x_hat
+        dx_hat = a_d * dx + (1.0 - a_d) * dx_hat
+        a = _alpha(min_cutoff + beta * np.abs(dx_hat))
+        x_hat = a * x[i] + (1.0 - a) * x_hat
+        result[i] = x_hat
+
+    return result[:, 0] if scalar else result
+
+
+def _majority_vote(labels):
+    return Counter(labels).most_common(1)[0][0]
+
+
 # Register real-time filters
 CONFIG_REGISTRY.register_real_time_filter("Identity", lambda x: x)
 CONFIG_REGISTRY.register_real_time_filter(
     "Gaussian", lambda x: gaussian_filter(np.array(x), 15, 0, axes=(0,))
 )
-
 CONFIG_REGISTRY.register_real_time_filter(
     "Savgol", lambda x: savgol_filter(np.array(x), 111, 3, axis=0)
+)
+CONFIG_REGISTRY.register_real_time_filter("1 Euro", _one_euro_filter)
+CONFIG_REGISTRY.register_real_time_filter("Majority Vote", _majority_vote)
+CONFIG_REGISTRY.register_real_time_filter("1 Euro (Prob)", _one_euro_filter)
+CONFIG_REGISTRY.register_real_time_filter(
+    "Gaussian (Prob)", lambda x: gaussian_filter(np.array(x), 15, 0, axes=(0,))
+)
+CONFIG_REGISTRY.register_real_time_filter(
+    "Savgol (Prob)", lambda x: savgol_filter(np.array(x), 111, 3, axis=0)
 )
 
 CONFIG_REGISTRY.register_visual_interface(
