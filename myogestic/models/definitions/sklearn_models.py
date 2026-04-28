@@ -132,7 +132,7 @@ def predict(
 
 def predict_proba(
     model: object, input: np.ndarray, is_classifier: bool
-) -> "np.ndarray | None":
+) -> Union[np.ndarray, None]:
     """
     Predict class probabilities with a sklearn model.
 
