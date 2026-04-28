@@ -110,6 +110,9 @@ class MyoGesticModelInterface(QObject):
             )
 
         self.predict_function = CONFIG_REGISTRY.models_functions_map[model_name]["predict"]
+        self.model.predict_proba_function = CONFIG_REGISTRY.models_functions_map[model_name].get(
+            "predict_proba"
+        )
 
         if "task_name_to_movement_map" in model_information:
             self.logger.print(
