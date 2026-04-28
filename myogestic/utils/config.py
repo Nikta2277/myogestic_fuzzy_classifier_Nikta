@@ -74,8 +74,8 @@ class Registry:
     ----------
     models_map : dict[str, tuple[Any, bool]], optional
         A dictionary that maps model names to tuples of model classes and whether the model is a classifier, by default {}. The tuple is in the form (model_class, is_classifier).
-    models_functions_map : dict[str, dict[Literal["save", "load", "train", "predict"], callable]], optional
-        A dictionary that maps model names to dictionaries of model functions, by default {}. The functions are `save`, `load`, `train`, and `predict`.
+    models_functions_map : dict[str, dict[Literal["save", "load", "train", "predict", "predict_proba"], callable]], optional
+        A dictionary that maps model names to dictionaries of model functions, by default {}. The functions are `save`, `load`, `train`, `predict`, and optionally `predict_proba`.
     models_parameters_map : dict[str, dict[Literal["changeable", "unchangeable"], Union[ChangeableParameter, UnchangeableParameter]]], optional
         A dictionary that maps model names to dictionaries of model parameters, by default {}. The parameters are `changeable` and `unchangeable`.
         The `changeable` parameters are dictionaries of changeable parameters, while the `unchangeable` parameters are dictionaries of unchangeable parameters.
@@ -98,7 +98,7 @@ class Registry:
     def __init__(self):
         self.models_map: Dict[str, tuple[Any, bool]] = {}
         self.models_functions_map: Dict[
-            str, Dict[Literal["save", "load", "train", "predict"], Callable]
+            str, Dict[Literal["save", "load", "train", "predict", "predict_proba"], Callable]
         ] = {}
         self.models_parameters_map: Dict[
             str,
