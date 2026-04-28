@@ -128,6 +128,7 @@ class Registry:
         predict_function: Callable,
         changeable_parameters: Optional[Dict[str, ChangeableParameter]] = None,
         unchangeable_parameters: Optional[Dict[str, UnchangeableParameter]] = None,
+        predict_proba_function: Optional[Callable] = None,
     ):
         """
         Register a model in the registry.
@@ -154,6 +155,8 @@ class Registry:
             A dictionary of changeable parameters for the model. Default is None.
         unchangeable_parameters : dict of str to UnchangeableParameter, optional
             A dictionary of unchangeable parameters for the model. Default is None.
+        predict_proba_function : callable, optional
+            The function to return class probabilities (n_classes,). Default is None.
 
         Raises
         ------
@@ -173,6 +176,7 @@ class Registry:
             "load": load_function,
             "train": train_function,
             "predict": predict_function,
+            "predict_proba": predict_proba_function,
         }
 
         self.models_parameters_map[name] = {
