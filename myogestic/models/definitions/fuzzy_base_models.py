@@ -239,8 +239,6 @@ def load(model_path: str, model: Any) -> torch.nn.Module:
 
     return net
 
-    return net
-
 
 def train(*args, **kwargs) -> None:
     raise NotImplementedError(
@@ -319,8 +317,27 @@ def predict(model: torch.nn.Module, input: np.ndarray, is_classifier: bool):
 
 
 def predict_proba(
-    model: "torch.nn.Module", input: np.ndarray, is_classifier: bool
-) -> "Union[np.ndarray, None]":
+    model: torch.nn.Module, input: np.ndarray, is_classifier: bool
+) -> Union[np.ndarray, None]:
+    """
+    Get prediction probabilities from the fuzzy classifier.
+
+    Parameters
+    ----------
+    model : torch.nn.Module
+        The fuzzy model.
+    input : np.ndarray
+        Input array. Shape (1, D, 1) flat feature-major where D = 32*F,
+        or (B, 4, 8*F) pre-shaped view-major. Returns None if shape is invalid.
+    is_classifier : bool
+        Whether the model is a classifier.
+
+    Returns
+    -------
+    Union[np.ndarray, None]
+        Probability vector of shape (num_classes,), or None if not a classifier
+        or input shape is invalid.
+    """
     if not is_classifier:
         return None
 
