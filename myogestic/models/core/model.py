@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import pickle
+from collections import Counter
 from typing import Any, TYPE_CHECKING, Union
 
 import numpy as np
 
 from myogestic.utils.config import CONFIG_REGISTRY
+
+MAJORITY_VOTE_WINDOW = 15
 
 if TYPE_CHECKING:
     from myogestic.gui.widgets.logger import CustomLogger
@@ -22,6 +25,8 @@ class MyoGesticModel(QObject):
         super().__init__(parent)
 
         self.past_predictions: list = []
+        self.past_probs: list = []
+        self.predict_proba_function = None
 
         self.model_params = None
         self.model_name = None
@@ -71,7 +76,42 @@ class MyoGesticModel(QObject):
         prediction = prediction_function(self.model, input, self.is_classifier)
 
         if self.is_classifier:
-            return (prediction, None, None) if prediction != -1 else (-1, None, None)
+            if prediction == -1:
+                return (-1, None, None)
+
+            if selected_real_time_filter == "Majority Vote":
+                self.past_predictions.append(int(prediction))
+                if len(self.past_predictions) > MAJORITY_VOTE_WINDOW:
+                    self.past_predictions.pop(0)
+                prediction_after_filter = int(
+                    Counter(self.past_predictions).most_common(1)[0][0]
+                )
+                return (int(prediction), prediction_after_filter, selected_real_time_filter)
+
+            if (
+                selected_real_time_filter.endswith("(Prob)")
+                and self.predict_proba_function is not None
+            ):
+                base_filter = selected_real_time_filter[: -len(" (Prob)")]
+                proba = self.predict_proba_function(self.model, input, self.is_classifier)
+                if proba is not None:
+                    self.past_probs.append(list(proba))
+                    fps = (
+                        self.model_information["device_information"]["sampling_frequency"]
+                        // self.model_information["device_information"]["samples_per_frame"]
+                    )
+                    if len(self.past_probs) > fps * 5:
+                        self.past_probs.pop(0)
+                    if len(self.past_probs) > 1:
+                        smoothed = CONFIG_REGISTRY.real_time_filters_map[base_filter](
+                            self.past_probs
+                        )
+                        prediction_after_filter = int(np.argmax(smoothed[-1]))
+                    else:
+                        prediction_after_filter = None
+                    return (int(prediction), prediction_after_filter, selected_real_time_filter)
+
+            return (int(prediction), None, None)
 
         prediction_before_filter = (
             np.zeros(
