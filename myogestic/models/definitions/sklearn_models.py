@@ -128,3 +128,34 @@ def predict(
         return prediction
 
     return list(prediction[0])
+
+
+def predict_proba(
+    model: object, input: np.ndarray, is_classifier: bool
+) -> "np.ndarray | None":
+    """
+    Predict class probabilities with a sklearn model.
+
+    Parameters
+    ----------
+    model: Any
+        The sklearn model to predict with.
+    input: np.ndarray
+        The input data to predict.
+    is_classifier: bool
+        Whether the model is a classifier.
+
+    Returns
+    -------
+    np.ndarray | None
+        The predicted class probabilities for the first sample.
+        Returns None if the model is not a classifier or does not support predict_proba.
+
+    """
+    if not is_classifier:
+        return None
+    try:
+        x = np.reshape(input, (input.shape[0], input.shape[1] * input.shape[2]))
+        return model.predict_proba(x)[0]
+    except AttributeError:
+        return None
