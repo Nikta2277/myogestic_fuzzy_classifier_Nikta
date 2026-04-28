@@ -15,7 +15,6 @@ if TYPE_CHECKING:
 
 from PySide6.QtCore import QObject, Signal
 from myogestic.user_config import GROUND_TRUTH_INDICES_TO_KEEP
-from myogestic.default_config import CONFIG_REGISTRY
 
 
 class MyoGesticModel(QObject):
@@ -103,9 +102,10 @@ class MyoGesticModel(QObject):
                     if len(self.past_probs) > fps * 5:
                         self.past_probs.pop(0)
                     if len(self.past_probs) > 1:
-                        smoothed = CONFIG_REGISTRY.real_time_filters_map[base_filter](
-                            self.past_probs
-                        )
+                        filter_fn = CONFIG_REGISTRY.real_time_filters_map.get(base_filter)
+                        if filter_fn is None:
+                            return (int(prediction), None, None)
+                        smoothed = filter_fn(self.past_probs)
                         prediction_after_filter = int(np.argmax(smoothed[-1]))
                     else:
                         prediction_after_filter = None
