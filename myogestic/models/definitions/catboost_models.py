@@ -130,3 +130,30 @@ def predict(
         return prediction
 
     return list(prediction[0])
+
+
+def predict_proba(
+    model: _CatBoostBase, input: np.ndarray, is_classifier: bool
+) -> Union[np.ndarray, None]:
+    """
+    Get prediction probabilities with a CatBoost model.
+
+    Parameters
+    ----------
+    model: _CatBoostBase
+        The CatBoost model to predict with.
+    input: np.ndarray
+        The input data to predict. The shape of the input data will be (1, n_features, n_samples).
+    is_classifier: bool
+        If the model is a classifier.
+
+    Returns
+    -------
+    Union[np.ndarray, None]
+        The prediction probabilities if the model is a classifier, None otherwise.
+
+    """
+    if not is_classifier:
+        return None
+    x = np.reshape(input, (input.shape[0], input.shape[1] * input.shape[2]))
+    return model.predict_proba(x)[0]
