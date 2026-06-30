@@ -298,44 +298,71 @@ CONFIG_REGISTRY.register_feature("Zero Crossings", ZCFilter)
 CONFIG_REGISTRY.register_feature("Slope Sign Change", SSCFilter)
 CONFIG_REGISTRY.register_feature("Identity", IdentityFilter)
 
-def _one_euro_filter(x, min_cutoff: float = 1.0, beta: float = 0.007, d_cutoff: float = 1.0):
-    """1 Euro filter along axis 0 (time).
+class _OneEuroFilter:
+    """Stateful 1 Euro filter — O(1) per call, processes only the latest sample.
 
-    Adapts its cutoff frequency to the speed of the signal: slow-moving
-    signals are smoothed heavily, fast changes pass through with low lag.
+    The old function-based implementation reprocessed the entire rolling history
+    on every prediction call (O(T)), blocking the Qt main thread. This class
+    maintains x_hat / dx_hat state across calls so each call does exactly one
+    filter step regardless of history length.
+    """
 
-    Parameters
-    ----------
-    min_cutoff : float
-        Minimum cutoff frequency (Hz, in sample units). Lower = smoother.
-    beta : float
-        Speed coefficient. Higher = less lag on fast changes.
-    d_cutoff : float
-        Cutoff for the derivative low-pass filter.
+    def __init__(self, min_cutoff: float = 1.0, beta: float = 0.007, d_cutoff: float = 1.0):
+        self.min_cutoff = min_cutoff
+        self.beta = beta
+        self.d_cutoff = d_cutoff
+        self._x_hat: np.ndarray | None = None
+        self._dx_hat: np.ndarray | None = None
+
+    @staticmethod
+    def _alpha(cutoff: np.ndarray) -> np.ndarray:
+        return 1.0 / (1.0 + 1.0 / (2.0 * np.pi * cutoff))
+
+    def __call__(self, x) -> np.ndarray:
+        x_arr = np.asarray(x, dtype=float)
+        if x_arr.ndim == 1:
+            return x_arr
+
+        x_i = x_arr[-1]
+
+        if self._x_hat is None or self._x_hat.shape != x_i.shape:
+            self._x_hat = x_i.copy()
+            self._dx_hat = np.zeros_like(x_i)
+        else:
+            a_d = self._alpha(self.d_cutoff)
+            dx = x_i - self._x_hat
+            self._dx_hat = a_d * dx + (1.0 - a_d) * self._dx_hat
+            a = self._alpha(self.min_cutoff + self.beta * np.abs(self._dx_hat))
+            self._x_hat = a * x_i + (1.0 - a) * self._x_hat
+
+        result = x_arr.copy()
+        result[-1] = self._x_hat
+        return result
+
+def _ema_prob_filter(x, alpha: float = 0.35):
+    """
+    EMA filter for probability vectors over time.
+
+    Expected input:
+        x shape = (T, C)
+        T = time samples
+        C = number of classes, here 9
     """
     x = np.asarray(x, dtype=float)
-    scalar = x.ndim == 1
-    if scalar:
-        x = x[:, np.newaxis]
 
-    def _alpha(cutoff):
-        tau = 1.0 / (2.0 * np.pi * cutoff)
-        return 1.0 / (1.0 + tau)  # dt = 1 sample
+    if x.ndim == 1:
+        return x
 
-    result = np.empty_like(x)
-    result[0] = x[0]
-    x_hat = x[0].copy()
-    dx_hat = np.zeros_like(x[0])
-    a_d = _alpha(d_cutoff)
+    y = np.empty_like(x)
+    y[0] = x[0]
 
     for i in range(1, len(x)):
-        dx = x[i] - x_hat
-        dx_hat = a_d * dx + (1.0 - a_d) * dx_hat
-        a = _alpha(min_cutoff + beta * np.abs(dx_hat))
-        x_hat = a * x[i] + (1.0 - a) * x_hat
-        result[i] = x_hat
+        y[i] = alpha * x[i] + (1.0 - alpha) * y[i - 1]
 
-    return result[:, 0] if scalar else result
+    y = np.maximum(y, 0.0)
+    y = y / (y.sum(axis=1, keepdims=True) + 1e-12)
+
+    return y
 
 
 def _majority_vote(labels):
@@ -350,9 +377,11 @@ CONFIG_REGISTRY.register_real_time_filter(
 CONFIG_REGISTRY.register_real_time_filter(
     "Savgol", lambda x: savgol_filter(np.array(x), 111, 3, axis=0)
 )
-CONFIG_REGISTRY.register_real_time_filter("1 Euro", _one_euro_filter)
+CONFIG_REGISTRY.register_real_time_filter("1 Euro", _OneEuroFilter())
 CONFIG_REGISTRY.register_real_time_filter("Majority Vote", _majority_vote)
-CONFIG_REGISTRY.register_real_time_filter("1 Euro (Prob)", _one_euro_filter)
+CONFIG_REGISTRY.register_real_time_filter("1 Euro (Prob)", _OneEuroFilter())
+CONFIG_REGISTRY.register_real_time_filter("EMA", _ema_prob_filter)
+CONFIG_REGISTRY.register_real_time_filter("EMA (Prob)", _ema_prob_filter)
 CONFIG_REGISTRY.register_real_time_filter(
     "Gaussian (Prob)", lambda x: gaussian_filter(np.array(x), 15, 0, axes=(0,))
 )

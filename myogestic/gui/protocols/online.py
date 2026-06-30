@@ -383,9 +383,6 @@ class OnlineProtocol(QObject):
             ),
             "model_information": self._model_information__dict,
             "device_information": self._device_information__dict,
-            "bad_channels": set(
-                self._main_window.current_bad_channels__list + self._model_information__dict["bad_channels"]
-            ),
             "channels": CHANNELS,
         }
 

@@ -87,29 +87,31 @@ class MyoGesticModel(QObject):
                 )
                 return (int(prediction), prediction_after_filter, selected_real_time_filter)
 
-            if (
-                selected_real_time_filter.endswith("(Prob)")
-                and self.predict_proba_function is not None
-            ):
-                base_filter = selected_real_time_filter[: -len(" (Prob)")]
-                proba = self.predict_proba_function(self.model, input, self.is_classifier)
-                if proba is not None:
-                    self.past_probs.append(list(proba))
-                    fps = (
-                        self.model_information["device_information"]["sampling_frequency"]
-                        // self.model_information["device_information"]["samples_per_frame"]
-                    )
-                    if len(self.past_probs) > fps * 5:
-                        self.past_probs.pop(0)
-                    if len(self.past_probs) > 1:
-                        filter_fn = CONFIG_REGISTRY.real_time_filters_map.get(base_filter)
-                        if filter_fn is None:
-                            return (int(prediction), None, None)
-                        smoothed = filter_fn(self.past_probs)
-                        prediction_after_filter = int(np.argmax(smoothed[-1]))
-                    else:
-                        prediction_after_filter = None
-                    return (int(prediction), prediction_after_filter, selected_real_time_filter)
+            if self.predict_proba_function is not None:
+                # Strip optional " (Prob)" suffix so both "EMA" and "EMA (Prob)" resolve
+                # to the same filter function.
+                filter_key = selected_real_time_filter
+                if filter_key.endswith(" (Prob)"):
+                    filter_key = filter_key[: -len(" (Prob)")]
+                filter_fn = CONFIG_REGISTRY.real_time_filters_map.get(filter_key)
+                if filter_fn is not None:
+                    proba = self.predict_proba_function(self.model, input, self.is_classifier)
+                    if proba is not None:
+                        self.past_probs.append(list(proba))
+                        _di = (
+                            self.model_information.get("device_information")
+                            or (self.model_information.get("dataset_information") or {}).get("device_information")
+                            or {}
+                        )
+                        fps = (_di.get("sampling_frequency", 2048) // _di.get("samples_per_frame", 128)) or 16
+                        if len(self.past_probs) > fps * 5:
+                            self.past_probs.pop(0)
+                        if len(self.past_probs) > 1:
+                            smoothed = filter_fn(self.past_probs)
+                            prediction_after_filter = int(np.argmax(smoothed[-1]))
+                        else:
+                            prediction_after_filter = None
+                        return (int(prediction), prediction_after_filter, selected_real_time_filter)
 
             return (int(prediction), None, None)
 

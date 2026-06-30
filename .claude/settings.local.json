@@ -1,0 +1,21 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(git add:*)",
+      "Bash(git commit:*)",
+      "Bash(find:*)",
+      "Bash(grep:*)",
+      "Bash(python3:*)",
+      "Bash(python *)",
+      "Bash(pytest *)",
+      "Bash(uv sync *)",
+      "Bash(uv run *)",
+      "Bash(uv pip *)",
+      "Bash(prospector myogestic/models/definitions/catboost_models.py myogestic/models/definitions/fuzzy_base_models.py --no-autodetect --tool pylint,pycodestyle --severity-filter H,M)",
+      "Bash(prospector myogestic/models/definitions/catboost_models.py -0)",
+      "Bash(prospector myogestic/models/definitions/fuzzy_base_models.py -0)",
+      "Bash(pip install *)",
+      "Bash(.venv/Scripts/python.exe -m pytest tests/test_classifier_smoothing.py -v)"
+    ]
+  }
+}

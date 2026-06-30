@@ -145,22 +145,31 @@ def _get_feature_order_from_dataset_pkl_dict(info_raw: Dict[str, Any]) -> list[s
     return list(order)
 
 
-def _sanity_check_dimensions(info_obj: DatasetInfo, in_dim_per_view: int, num_classes: int) -> None:
+def _sanity_check_dimensions(
+    info_obj: DatasetInfo, in_dim_per_view: int, num_classes: int, num_views: int
+) -> None:
     if not getattr(info_obj, "feature_key_order", None):
         raise RuntimeError("DatasetInfo.feature_key_order is empty. Cannot compute in_dim_per_view.")
     F_feat = len(info_obj.feature_key_order)
-    expected_in_dim = 8 * F_feat
+    channels_per_view = info_obj.num_channels // num_views  # e.g. 32 // 4 = 8
+    expected_in_dim = channels_per_view * F_feat
     if expected_in_dim != in_dim_per_view:
         raise RuntimeError(
-            f"in_dim_per_view mismatch: expected 8*F={expected_in_dim} from DatasetInfo.feature_key_order "
-            f"(F={F_feat}), got {in_dim_per_view}."
+            f"in_dim_per_view mismatch: expected {channels_per_view}*F={expected_in_dim} "
+            f"(num_channels={info_obj.num_channels}, num_views={num_views}, F={F_feat}), "
+            f"got {in_dim_per_view}."
         )
     if num_classes != NUM_CLASSES_FIXED:
         raise RuntimeError(f"num_classes must be fixed to {NUM_CLASSES_FIXED}, got {num_classes}.")
 
 
 @torch.no_grad()
-def evaluate(model: nn.Module, loader: DataLoader, device: torch.device) -> Tuple[float, float]:
+def evaluate(
+    model: nn.Module,
+    loader: DataLoader,
+    device: torch.device,
+    weight: Optional[torch.Tensor] = None,
+) -> Tuple[float, float]:
     model.eval()
     total = 0
     correct = 0
@@ -170,7 +179,7 @@ def evaluate(model: nn.Module, loader: DataLoader, device: torch.device) -> Tupl
         x = x.to(device)
         y = y.to(device)
         p = model(x)
-        loss = F.nll_loss(torch.log(p + 1e-12), y)
+        loss = F.nll_loss(torch.log(p + 1e-12), y, weight=weight)
 
         total_loss += float(loss.item()) * x.size(0)
         pred = torch.argmax(p, dim=1)
@@ -190,12 +199,14 @@ def train_one_trial(
     seed: int,
     max_epochs: int,
 ) -> float:
-    set_seed(seed)
+    set_seed(seed + trial.number)  # unique seed per trial for Optuna diversity
 
     info = DatasetInfo.from_pkl(pkl_path)
 
     train_ds = ZarrFeatureDataset(zarr_path, info, split="training", return_views=True)
     val_ds = ZarrFeatureDataset(zarr_path, info, split="validation", return_views=True)
+
+    num_views = train_ds[0][0].shape[0]  # (V, D_view) -> V; avoids hardcoding 4
 
     # Hyperparameters
     hidden_dim = trial.suggest_int("hidden_dim", 32, 256, step=32)
@@ -204,12 +215,19 @@ def train_one_trial(
     wd = trial.suggest_float("weight_decay", 1e-6, 1e-2, log=True)
     batch_size = trial.suggest_categorical("batch_size", [64, 128, 256, 512])
 
-    num_views = 4
     F_feat = len(info.feature_key_order)      # derived from dataset .pkl (NOT hardcoded)
-    in_dim_per_view = 8 * F_feat
+    in_dim_per_view = (info.num_channels // num_views) * F_feat
     num_classes = NUM_CLASSES_FIXED
 
-    _sanity_check_dimensions(info, in_dim_per_view, num_classes)
+    _sanity_check_dimensions(info, in_dim_per_view, num_classes, num_views)
+
+    # Inverse-frequency class weights so minority classes (e.g. 3-finger pinch)
+    # are not drowned out by majority classes during training.
+    all_labels = torch.tensor(np.asarray(train_ds.y_arr[:]).reshape(-1).astype(int), dtype=torch.long)
+    counts = torch.bincount(all_labels, minlength=num_classes).float()
+    class_weights = 1.0 / (counts + 1e-6)
+    class_weights = (class_weights / class_weights.sum()) * num_classes
+    class_weights = class_weights.to(device)
 
     model = MultiViewFuzzyNet(
         num_views=num_views,
@@ -220,6 +238,7 @@ def train_one_trial(
     ).to(device)
 
     opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=wd)
+    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=max_epochs, eta_min=lr * 0.01)
 
     train_loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True, num_workers=0, drop_last=False)
     val_loader = DataLoader(val_ds, batch_size=batch_size, shuffle=False, num_workers=0, drop_last=False)
@@ -238,14 +257,15 @@ def train_one_trial(
             y = y.to(device)
 
             p = model(x)
-            loss = F.nll_loss(torch.log(p + 1e-12), y)
+            loss = F.nll_loss(torch.log(p + 1e-12), y, weight=class_weights)
 
             opt.zero_grad(set_to_none=True)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 5.0)
             opt.step()
 
-        val_loss, val_acc = evaluate(model, val_loader, device)
+        val_loss, val_acc = evaluate(model, val_loader, device, weight=class_weights)
+        scheduler.step()
 
         trial.report(val_acc, step=epoch)
         if trial.should_prune():
@@ -294,7 +314,8 @@ def train_one_trial(
 
 
 def export_bundle(best_ckpt_path: Path, pkl_path: Path, bundle_out: Path) -> None:
-    info_raw = pickle.load(open(pkl_path, "rb"))
+    with open(pkl_path, "rb") as f:
+        info_raw = pickle.load(f)
     order = _get_feature_order_from_dataset_pkl_dict(info_raw)
 
     ckpt = torch.load(best_ckpt_path, map_location="cpu")

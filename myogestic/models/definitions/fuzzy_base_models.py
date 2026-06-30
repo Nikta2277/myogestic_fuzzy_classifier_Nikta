@@ -362,8 +362,13 @@ def predict_proba(
     device = next(model.parameters()).device
     xt = torch.from_numpy(x_views).to(device=device, dtype=torch.float32)
 
-    with torch.inference_mode():
-        logits = model(xt)
+    #with torch.inference_mode():
+        #logits = model(xt)
 
-    probs = torch.softmax(logits, dim=-1)
+    #probs = torch.softmax(logits, dim=-1)
+    #return probs[0].cpu().numpy()
+
+    with torch.inference_mode():
+        probs = model(xt)
+
     return probs[0].cpu().numpy()
